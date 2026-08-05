@@ -295,7 +295,7 @@ bool EOSGPacketPeerMediator::next_packet_is_peer_id_packet(const String &socket_
     );
     if (socket_packet_queues[socket_id].size() == 0)
         return false;
-    PacketData packet = socket_packet_queues[socket_id][0];
+    PacketData packet = socket_packet_queues[socket_id].front()->get();
     uint8_t event = packet.get_data()->ptrw()[0];
     if (event == 1)
         return true;
