@@ -52,7 +52,8 @@ void EOSGPacketPeerMediator::_bind_methods() {
  ****************************************/
 void EOSGPacketPeerMediator::receive_packets() {
     EOSApiLockGuard eos_api_lockguard;
-    if (EOSGMultiplayerPeer::get_local_user_id().is_empty())
+    String local_user_id_str = EOSGMultiplayerPeer::get_local_user_id();
+    if (local_user_id_str.is_empty())
         return;
     if (socket_packet_queues.size() == 0)
         return;
@@ -60,6 +61,8 @@ void EOSGPacketPeerMediator::receive_packets() {
         return;
 
     String local_user_id_str = EOSGMultiplayerPeer::get_local_user_id();
+    if (local_user_id_str.is_empty())
+        return;
     EOS_ProductUserId local_user_id = eosg_string_to_product_user_id(local_user_id_str.utf8().get_data());
     EOS_P2P_GetNextReceivedPacketSizeOptions packet_size_options;
     packet_size_options.ApiVersion = EOS_P2P_GETNEXTRECEIVEDPACKETSIZE_API_LATEST;
