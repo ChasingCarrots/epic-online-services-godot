@@ -36,7 +36,8 @@
 #include "godot_cpp/core/binder_common.hpp"
 #include "godot_cpp/core/class_db.hpp"
 #include "godot_cpp/variant/utility_functions.hpp"
-#include "unordered_map"
+#include <string>
+#include <unordered_map>
 #include "utils.h"
 #ifdef _WIN32
 #include "Windows/eos_Windows.h"

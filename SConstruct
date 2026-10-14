@@ -8,7 +8,19 @@ env = SConscript("godot-cpp/SConstruct")
 # Expose the godot-cpp API version to the C++ sources, so they can stay
 # compatible with both godot-cpp 4.2 (all platforms) and >= 4.4 (Android,
 # where 16 KB page support requires a newer godot-cpp - see issue #70).
-with open("godot-cpp/gdextension/extension_api.json") as _api_file:
+_api_json = "godot-cpp/gdextension/extension_api.json"
+if not os.path.exists(_api_json):
+	_api_ver = str(env.get("api_version", "4.6")).replace(".", "-")
+	_candidate = f"godot-cpp/gdextension/extension_api-{_api_ver}.json"
+	if os.path.exists(_candidate):
+		_api_json = _candidate
+	else:
+		import glob
+		_matches = sorted(glob.glob("godot-cpp/gdextension/extension_api-*.json"))
+		if _matches:
+			_api_json = _matches[-1]
+
+with open(_api_json) as _api_file:
 	_api_header = json.load(_api_file)["header"]
 env.Append(CPPDEFINES=[
 	("GODOT_CPP_VERSION_MAJOR", _api_header["version_major"]),

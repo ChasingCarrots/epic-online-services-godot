@@ -72,11 +72,19 @@ static EOS_EpicAccountId eosg_string_to_epic_account_id(const char *p_account_id
     return accountId;
 }
 
+static EOS_EpicAccountId eosg_string_to_epic_account_id(const CharString &p_account_id) {
+    return eosg_string_to_epic_account_id(p_account_id.get_data());
+}
+
 String eosg_product_user_id_to_string(EOS_ProductUserId localUserId);
 
 static EOS_ProductUserId eosg_string_to_product_user_id(const char *p_account_id) {
     EOS_ProductUserId productUserId = EOS_ProductUserId_FromString(p_account_id);
     return productUserId;
+}
+
+static EOS_ProductUserId eosg_string_to_product_user_id(const CharString &p_account_id) {
+    return eosg_string_to_product_user_id(p_account_id.get_data());
 }
 
 static Variant eosg_auth_pin_grant_info_to_dict(const EOS_Auth_PinGrantInfo *pinGrantInfo) {
