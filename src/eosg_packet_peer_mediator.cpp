@@ -59,10 +59,6 @@ void EOSGPacketPeerMediator::receive_packets() {
         return;
     if (get_total_packet_count() >= max_queue_size)
         return;
-
-    String local_user_id_str = EOSGMultiplayerPeer::get_local_user_id();
-    if (local_user_id_str.is_empty())
-        return;
     EOS_ProductUserId local_user_id = eosg_string_to_product_user_id(local_user_id_str.utf8().get_data());
     EOS_P2P_GetNextReceivedPacketSizeOptions packet_size_options;
     packet_size_options.ApiVersion = EOS_P2P_GETNEXTRECEIVEDPACKETSIZE_API_LATEST;
