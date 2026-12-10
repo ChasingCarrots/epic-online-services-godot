@@ -221,6 +221,8 @@ private:
     uint32_t transfer_channel = CH_RELIABLE;
     bool refusing_connections = false;
     bool polling = false;
+    uint64_t next_broadcast_error_log_ms = 0;
+    uint32_t suppressed_broadcast_errors = 0;
 
     HashMap<uint32_t, EOS_ProductUserId> peers;
 

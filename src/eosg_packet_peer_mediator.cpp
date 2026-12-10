@@ -20,6 +20,7 @@
 #include "eosg_packet_peer_mediator.h"
 #include "eos_sdk.h"
 #include "godot_cpp/classes/rendering_server.hpp"
+#include "godot_cpp/classes/time.hpp"
 #include "godot_cpp/core/error_macros.hpp"
 #include "godot_cpp/variant/utility_functions.hpp"
 #include "utils.h"
@@ -57,14 +58,13 @@ void EOSGPacketPeerMediator::receive_packets() {
         return;
     if (socket_packet_queues.size() == 0)
         return;
-    if (get_total_packet_count() >= max_queue_size)
-        return;
+
     EOS_ProductUserId local_user_id = eosg_string_to_product_user_id(local_user_id_str.utf8().get_data());
     EOS_P2P_GetNextReceivedPacketSizeOptions packet_size_options;
     packet_size_options.ApiVersion = EOS_P2P_GETNEXTRECEIVEDPACKETSIZE_API_LATEST;
     packet_size_options.LocalUserId = local_user_id;
     packet_size_options.RequestedChannel = nullptr;
-    uint32_t max_packet_size;
+    uint32_t max_packet_size = 0;
 
     EOS_P2P_ReceivePacketOptions recieve_packet_options;
     recieve_packet_options.ApiVersion = EOS_P2P_RECEIVEPACKET_API_LATEST;
@@ -72,53 +72,94 @@ void EOSGPacketPeerMediator::receive_packets() {
     recieve_packet_options.MaxDataSizeBytes = EOS_P2P_MAX_PACKET_SIZE;
     recieve_packet_options.RequestedChannel = nullptr;
 
-    bool next_packet_available = true;
-    EOS_EResult result = EOS_EResult::EOS_Success;
+    static constexpr int MAX_PACKETS_PER_RECEIVE_CALL = 512;
+    int packets_drained = 0;
 
-    do {
-        result = IEOS::get_singleton()->_p2p_get_next_packet_size(&packet_size_options, &max_packet_size);
-
+    while (packets_drained < MAX_PACKETS_PER_RECEIVE_CALL) {
+        EOS_EResult result = IEOS::get_singleton()->_p2p_get_next_packet_size(&packet_size_options, &max_packet_size);
         ERR_FAIL_COND_MSG(result == EOS_EResult::EOS_InvalidParameters, "Failed to get packet size! Invalid parameters.");
-
-        if (result == EOS_EResult::EOS_Success) {
-            next_packet_available = true;
-        } else {
-            next_packet_available = false;
+        if (result != EOS_EResult::EOS_Success) {
+            break;
         }
 
-        if (next_packet_available) {
-            PackedByteArray packet_data;
-            packet_data.resize(max_packet_size);
-            uint32_t buffer_size;
-            uint8_t channel;
-            EOS_P2P_SocketId socket;
-            EOS_ProductUserId remote_user;
-            result = IEOS::get_singleton()->_p2p_receive_packet(&recieve_packet_options, packet_data.ptrw(), &buffer_size, &channel, &remote_user, &socket);
-            String socket_id_str = socket.SocketName;
+        PackedByteArray packet_data;
+        packet_data.resize(max_packet_size);
+        recieve_packet_options.MaxDataSizeBytes = max_packet_size;
+        uint32_t buffer_size = 0;
+        uint8_t channel = 0;
+        EOS_P2P_SocketId socket;
+        EOS_ProductUserId remote_user;
+        result = IEOS::get_singleton()->_p2p_receive_packet(&recieve_packet_options, packet_data.ptrw(), &buffer_size, &channel, &remote_user, &socket);
 
-            ERR_FAIL_COND_MSG(result == EOS_EResult::EOS_InvalidParameters, "Failed to get packet! Invalid parameters.");
-            ERR_FAIL_COND_MSG(result == EOS_EResult::EOS_NotFound, "Failed to get packet! Packet is too large. This should not have happened.");
+        ERR_FAIL_COND_MSG(result == EOS_EResult::EOS_InvalidParameters, "Failed to get packet! Invalid parameters.");
+        ERR_FAIL_COND_MSG(result == EOS_EResult::EOS_NotFound, "Failed to get packet! Packet is too large. This should not have happened.");
+        if (result != EOS_EResult::EOS_Success) {
+            break;
+        }
 
-            if (!socket_packet_queues.has(socket_id_str))
-                return; //invalid socket. Drop the packet.
+        packets_drained++;
 
-            PacketData packet;
-            packet.store(packet_data.ptrw(), max_packet_size);
-            packet.set_channel(channel);
-            packet.set_sender(remote_user);
-            uint8_t event = packet.get_data()->ptrw()[0];
-            if (event == 1) {
-                socket_packet_queues[socket_id_str].push_front(packet);
-            } else {
-                socket_packet_queues[socket_id_str].push_back(packet);
-            }
-            if (get_total_packet_count() >= max_queue_size) {
+        String socket_id_str = socket.SocketName;
+        if (!socket_packet_queues.has(socket_id_str)) {
+            continue;
+        }
+        if (buffer_size == 0) {
+            continue;
+        }
+
+        uint8_t event = packet_data[0];
+        bool is_unreliable_data = (event == 0 && buffer_size >= 2 &&
+                packet_data[1] == static_cast<uint8_t>(EOS_EPacketReliability::EOS_PR_UnreliableUnordered));
+
+        List<PacketData> &queue = socket_packet_queues[socket_id_str];
+        if (queue.size() >= max_queue_size) {
+            uint64_t now_ms = Time::get_singleton()->get_ticks_msec();
+            uint64_t &next_signal_ms = socket_next_queue_full_signal_ms[socket_id_str];
+            if (now_ms >= next_signal_ms) {
+                next_signal_ms = now_ms + 1000;
                 // Deferred: fires under the EOS API lock (see IEOS::emit_signal_deferred).
                 call_deferred("emit_signal", "packet_queue_full");
-                break;
+            }
+
+            bool evicted = false;
+            if (is_unreliable_data) {
+                // O(1) drop: evict oldest packet only if it is also unreliable; otherwise drop incoming.
+                if (queue.front() != nullptr) {
+                    PackedByteArray *front_bytes = queue.front()->get().get_data();
+                    if (front_bytes && front_bytes->size() >= 2 && front_bytes->ptr()[0] == 0 &&
+                            front_bytes->ptr()[1] == static_cast<uint8_t>(EOS_EPacketReliability::EOS_PR_UnreliableUnordered)) {
+                        queue.pop_front();
+                        evicted = true;
+                    }
+                }
+            } else {
+                // Reliable/control packet: evict oldest unreliable data packet to make room.
+                for (List<PacketData>::Element *e = queue.front(); e != nullptr; e = e->next()) {
+                    PackedByteArray *e_bytes = e->get().get_data();
+                    if (e_bytes && e_bytes->size() >= 2 && e_bytes->ptr()[0] == 0 &&
+                            e_bytes->ptr()[1] == static_cast<uint8_t>(EOS_EPacketReliability::EOS_PR_UnreliableUnordered)) {
+                        e->erase();
+                        evicted = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!evicted) {
+                continue;
             }
         }
-    } while (next_packet_available);
+
+        PacketData packet;
+        packet.store(packet_data.ptrw(), buffer_size);
+        packet.set_channel(channel);
+        packet.set_sender(remote_user);
+        if (event == 1) {
+            queue.push_front(packet);
+        } else {
+            queue.push_back(packet);
+        }
+    }
 }
 
 /****************************************
@@ -178,6 +219,7 @@ void EOSGPacketPeerMediator::unregister_peer(EOSGMultiplayerPeer *peer) {
 
     clear_packet_queue(peer->get_socket());
     socket_packet_queues.erase(peer->get_socket());
+    socket_next_queue_full_signal_ms.erase(peer->get_socket());
     active_peers.erase(peer->get_socket());
 }
 

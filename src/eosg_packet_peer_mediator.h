@@ -57,6 +57,7 @@ private:
 
     HashMap<String, EOSGMultiplayerPeer *> active_peers;
     HashMap<String, List<PacketData>> socket_packet_queues;
+    HashMap<String, uint64_t> socket_next_queue_full_signal_ms;
     List<ConnectionRequestData> pending_connection_requests;
     int max_queue_size = 5000;
     bool initialized = false;

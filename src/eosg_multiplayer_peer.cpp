@@ -556,7 +556,7 @@ int32_t EOSGMultiplayerPeer::_get_available_packet_count() const {
  * large packets are allowed to be.
  ****************************************/
 int32_t EOSGMultiplayerPeer::_get_max_packet_size() const {
-    return EOS_P2P_MAX_PACKET_SIZE;
+    return EOS_P2P_MAX_PACKET_SIZE - EOSGPacket::PACKET_HEADER_SIZE;
 }
 
 /****************************************
@@ -946,7 +946,7 @@ String EOSGMultiplayerPeer::get_local_user_id() {
  * exclude parameter.
  ****************************************/
 Error EOSGMultiplayerPeer::_broadcast(const EOSGPacket &packet, int exclude) {
-    ERR_FAIL_COND_V_MSG(packet.packet_size() > _get_max_packet_size(), ERR_OUT_OF_MEMORY, "Failed to send packet. Packet exceeds max size limits.");
+    ERR_FAIL_COND_V_MSG(packet.packet_size() > EOS_P2P_MAX_PACKET_SIZE, ERR_OUT_OF_MEMORY, "Failed to send packet. Packet exceeds max size limits.");
 
     EOS_P2P_SendPacketOptions options;
     options.ApiVersion = EOS_P2P_SENDPACKET_API_LATEST;
@@ -959,6 +959,7 @@ Error EOSGMultiplayerPeer::_broadcast(const EOSGPacket &packet, int exclude) {
     options.bDisableAutoAcceptConnection = EOS_FALSE;
     options.SocketId = socket.get_id();
 
+    Error last_error = OK;
     for (KeyValue<uint32_t, EOS_ProductUserId> &E : peers) {
         if (E.key == exclude) {
             continue;
@@ -966,13 +967,43 @@ Error EOSGMultiplayerPeer::_broadcast(const EOSGPacket &packet, int exclude) {
 
         options.RemoteUserId = E.value;
         EOS_EResult result = IEOS::get_singleton()->_p2p_send_packet(&options);
+        if (result == EOS_EResult::EOS_Success) {
+            continue;
+        }
 
-        ERR_FAIL_COND_V_MSG(result == EOS_EResult::EOS_InvalidParameters, ERR_INVALID_PARAMETER, "Failed to send packet! Invalid parameters.");
-        ERR_FAIL_COND_V_MSG(result == EOS_EResult::EOS_LimitExceeded, FAILED, "Failed to send packet! Packet is either too large or outgoing packet queue is full.");
-        ERR_FAIL_COND_V_MSG(result == EOS_EResult::EOS_NoConnection, ERR_CANT_CONNECT, "Failed to send packet! No connection.");
+        Error peer_error = FAILED;
+        const char *reason = "Unknown EOS P2P send error.";
+        if (result == EOS_EResult::EOS_InvalidParameters) {
+            peer_error = ERR_INVALID_PARAMETER;
+            reason = "Invalid parameters.";
+        } else if (result == EOS_EResult::EOS_LimitExceeded) {
+            peer_error = FAILED;
+            reason = "Packet is either too large or outgoing packet queue is full.";
+        } else if (result == EOS_EResult::EOS_NoConnection) {
+            peer_error = ERR_CANT_CONNECT;
+            reason = "No connection.";
+        }
+
+        uint64_t now_ms = Time::get_singleton()->get_ticks_msec();
+        if (now_ms >= next_broadcast_error_log_ms) {
+            String remote_user = eosg_product_user_id_to_string(E.value);
+            if (suppressed_broadcast_errors > 0) {
+                ERR_PRINT(vformat("[EOSGMultiplayerPeer::_broadcast] Failed to send packet to peer %d (%s): %s (EOS_EResult=%d, %d prior errors suppressed)",
+                        E.key, remote_user, reason, static_cast<int>(result), suppressed_broadcast_errors));
+                suppressed_broadcast_errors = 0;
+            } else {
+                ERR_PRINT(vformat("[EOSGMultiplayerPeer::_broadcast] Failed to send packet to peer %d (%s): %s (EOS_EResult=%d)",
+                        E.key, remote_user, reason, static_cast<int>(result)));
+            }
+            next_broadcast_error_log_ms = now_ms + 1000;
+        } else {
+            suppressed_broadcast_errors++;
+        }
+
+        last_error = peer_error;
     }
 
-    return OK;
+    return last_error;
 }
 
 /****************************************
@@ -983,7 +1014,7 @@ Error EOSGMultiplayerPeer::_broadcast(const EOSGPacket &packet, int exclude) {
  * Description: Sends a packet to the given peer identified by the product user id.
  ****************************************/
 Error EOSGMultiplayerPeer::_send_to(const EOS_ProductUserId &remote_peer, const EOSGPacket &packet) {
-    ERR_FAIL_COND_V_MSG(packet.packet_size() > _get_max_packet_size(), ERR_OUT_OF_MEMORY, "Failed to send packet. Packet exceeds max size limits.");
+    ERR_FAIL_COND_V_MSG(packet.packet_size() > EOS_P2P_MAX_PACKET_SIZE, ERR_OUT_OF_MEMORY, "Failed to send packet. Packet exceeds max size limits.");
 
     EOS_P2P_SendPacketOptions options;
     options.ApiVersion = EOS_P2P_SENDPACKET_API_LATEST;
